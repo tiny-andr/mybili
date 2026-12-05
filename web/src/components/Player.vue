@@ -233,6 +233,8 @@ const reapplyDanmakuIfSpanChanged = () => {
 // 拖动进度条后插件不会自己归位：屏上正在飞的还是旧位置的弹幕，待放的也还是旧位置的，
 // 跟新画面对不上。80 毫秒防抖，等连续拖动停下来再一次性重置队列。
 let seekFlushTimer: ReturnType<typeof setTimeout> | undefined
+// 上一次补场时的播放位置：同一位置补两次，同一批弹幕会进队列两遍、在屏上成对出现
+let lastCatchUpAt = -1
 
 /**
  * 补回「这一刻本该还在屏上」的弹幕
@@ -290,7 +292,12 @@ const scheduleDanmakuFlush = () => {
     clearTimeout(seekFlushTimer)
     seekFlushTimer = setTimeout(() => {
         const plugin = (art.value?.plugins as any)?.artplayerPluginDanmuku
-        if (!plugin) return
+        const video = art.value?.video
+        if (!plugin || !video) return
+        const now = Number(video.currentTime) || 0
+        // 同一个位置只补一次：连发两次会让同一批弹幕进队列两遍、屏幕上成对出现
+        if (Math.abs(now - lastCatchUpAt) < 1) return
+        lastCatchUpAt = now
         plugin.reset()
         seekCatchUp()
     }, 80)
@@ -302,6 +309,7 @@ const switchVideo = (param: { url: string, danmaku: any[] }) => {
         // 不先排序，按秒分桶就退化成一秒一个桶，抽样等于没做
         fullDanmaku = sortByTime(param.danmaku || [])
         applyDanmaku(fullDanmaku)
+        lastCatchUpAt = -1   // 换了片子，位置基准作废
         art.value.url = param.url
         art.value.play()
     }
@@ -376,8 +384,11 @@ onMounted(async () => {
     })
     // 倍速变了在屏时长跟着变（开了「同步视频速度」时），去重窗口要重算
     art.value.video.addEventListener('ratechange', reapplyDanmakuIfSpanChanged)
-    // 拖动进度条 / 跳播后把队列重置一次，屏上旧位置的弹幕立刻消失
-    art.value.video.addEventListener('seeking', scheduleDanmakuFlush)
+    // 拖动进度条 / 跳播后把队列重置一次，屏上旧位置的弹幕立刻消失。
+    // 只认 Artplayer 自己的 seek 事件（点击/拖动进度条、快进快退键、点遮罩跳转都走它）：
+    // 原生 seeking 在长视频卡顿时会被浏览器自己触发（解码恢复、重新取一段数据），
+    // 那不是用户在跳，按它重置会凭空补出一屏弹幕
+    ;(art.value as any).on('seek', scheduleDanmakuFlush)
     // 补进场的弹幕一出现就按已飞时间摆到半路
     ;(art.value as any).on('artplayerPluginDanmuku:visible', placeCatchUp)
     // 构造时的队列已经按当前档位过滤过，先对齐一次基准，避免首次倍速变更白重装一遍
