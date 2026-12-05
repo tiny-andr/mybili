@@ -233,8 +233,9 @@ const reapplyDanmakuIfSpanChanged = () => {
 // 拖动进度条后插件不会自己归位：屏上正在飞的还是旧位置的弹幕，待放的也还是旧位置的，
 // 跟新画面对不上。80 毫秒防抖，等连续拖动停下来再一次性重置队列。
 let seekFlushTimer: ReturnType<typeof setTimeout> | undefined
-// 上一次补场时的播放位置：同一位置补两次，同一批弹幕会进队列两遍、在屏上成对出现
+// 上一次补场的位置和时刻：同一位置被连发两次才跳过；隔几秒再拖回同一处要照常补
 let lastCatchUpAt = -1
+let lastCatchUpWall = 0
 
 /**
  * 补回「这一刻本该还在屏上」的弹幕
@@ -295,9 +296,11 @@ const scheduleDanmakuFlush = () => {
         const video = art.value?.video
         if (!plugin || !video) return
         const now = Number(video.currentTime) || 0
-        // 同一个位置只补一次：连发两次会让同一批弹幕进队列两遍、屏幕上成对出现
-        if (Math.abs(now - lastCatchUpAt) < 1) return
+        // 同一位置、且刚补过（1.5 秒内）才跳过：连发两次会让同一批弹幕进队列两遍、
+        // 屏幕上成对出现；但拖到别处看几秒再拖回原处是正常操作，不能一起跳过
+        if (Math.abs(now - lastCatchUpAt) < 1 && Date.now() - lastCatchUpWall < 1500) return
         lastCatchUpAt = now
+        lastCatchUpWall = Date.now()
         plugin.reset()
         seekCatchUp()
     }, 80)
