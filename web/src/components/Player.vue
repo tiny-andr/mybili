@@ -197,6 +197,9 @@ const danmakuOnScreenSeconds = () => {
  */
 const danmakuQueue = (list: any[]) => densityFilter(dedupeOnScreen(list, danmakuOnScreenSeconds()))
 
+// 装进插件的那份队列留一份：跳播补场时要按它取「这一刻本该还在屏上」的弹幕
+let currentQueue: any[] = []
+
 // 上次装载用的在屏秒数：速度档位或播放倍速变了，去重窗口跟着变，得重新装载
 let danmakuAppliedSpan = -1
 // 防止 config() 同步发出的 config 事件回头又触发一次装载
@@ -209,7 +212,8 @@ const applyDanmaku = (list: any[]) => {
     applyingDanmaku = true
     try {
         // 插件装载队列只认 danmuku 这个拼写，写成 danmaku 不会生效
-        plugin.config({ danmuku: danmakuQueue(list) })
+        currentQueue = danmakuQueue(list)
+        plugin.config({ danmuku: currentQueue })
         plugin.load()
     } finally {
         applyingDanmaku = false
@@ -230,11 +234,65 @@ const reapplyDanmakuIfSpanChanged = () => {
 // 跟新画面对不上。80 毫秒防抖，等连续拖动停下来再一次性重置队列。
 let seekFlushTimer: ReturnType<typeof setTimeout> | undefined
 
+/**
+ * 补回「这一刻本该还在屏上」的弹幕
+ * 跳到 T 时，开始时间落在 (T - 在屏时长, T] 的弹幕本来已经飞了一段，
+ * 全新装载会让它们要么整条从右边重来、要么干脆不出现。这里带着「已经过去多久」
+ * 重新塞进队列，出现的那一刻再摆到半路（见 placeCatchUp）
+ */
+const seekCatchUp = () => {
+    const plugin = (art.value?.plugins as any)?.artplayerPluginDanmuku
+    const video = art.value?.video
+    if (!plugin || !video || !currentQueue.length) return
+    const span = danmakuOnScreenSeconds()
+    if (!(span > 0)) return
+    const now = Number(video.currentTime) || 0
+    for (const item of currentQueue) {
+        if (item.time > now) break
+        const elapsed = now - item.time
+        if (elapsed >= span) continue
+        plugin.emit({ ...item, time: now, $catchUp: elapsed })
+    }
+}
+
+/** 补进场时该落在轨迹的哪个位置：已飞时间 / 在屏时长 × 整条轨迹长度 */
+const catchUpOffset = (track: number, elapsed: number, total: number) => {
+    const progress = total > 0 ? Math.min(1, Math.max(0, elapsed / total)) : 0
+    return track * progress
+}
+
+/**
+ * 补进场的弹幕一出现就挪到半路，剩下的时间继续走完
+ * 插件只支持整条从右边缘飞进来，只能在出现的那一刻改 transform；
+ * 顶部/底部弹幕不动，只把停留时间扣掉已经过去的部分
+ */
+const placeCatchUp = (danmaku: any) => {
+    const elapsed = Number(danmaku && danmaku.$catchUp)
+    const el = danmaku && danmaku.$ref
+    if (!el || !(elapsed >= 0)) return
+    const span = danmakuOnScreenSeconds()
+    const total = span > 0 ? span : 10
+    const rest = Math.max(0.1, total - elapsed)
+    danmaku.$restTime = rest
+    danmaku.$lastStartTime = Date.now()
+    if (danmaku.mode !== 0) return
+    const player = (art.value as any)?.template?.$player
+    const track = (player ? player.clientWidth : 0) + el.clientWidth
+    if (!(track > 0)) return
+    el.style.transition = 'none'
+    el.style.transform = `translateX(${-catchUpOffset(track, elapsed, total)}px)`
+    void el.offsetWidth
+    el.style.transition = `transform ${rest}s linear 0s`
+    el.style.transform = `translateX(${-track}px)`
+}
+
 const scheduleDanmakuFlush = () => {
     clearTimeout(seekFlushTimer)
     seekFlushTimer = setTimeout(() => {
         const plugin = (art.value?.plugins as any)?.artplayerPluginDanmuku
-        if (plugin) plugin.reset()
+        if (!plugin) return
+        plugin.reset()
+        seekCatchUp()
     }, 80)
 }
 
@@ -283,7 +341,8 @@ onMounted(async () => {
         speed: typeof presetDanmakuOption.speed === 'number' ? presetDanmakuOption.speed : 10,
         sync: !!presetDanmakuOption.synchronousPlayback,
     }
-    ;(presetDanmakuOption as any).danmuku = danmakuQueue(fullDanmaku)
+    currentQueue = danmakuQueue(fullDanmaku)
+    ;(presetDanmakuOption as any).danmuku = currentQueue
 
     console.log('使用的弹幕配置:', presetDanmakuOption)
 
@@ -319,6 +378,8 @@ onMounted(async () => {
     art.value.video.addEventListener('ratechange', reapplyDanmakuIfSpanChanged)
     // 拖动进度条 / 跳播后把队列重置一次，屏上旧位置的弹幕立刻消失
     art.value.video.addEventListener('seeking', scheduleDanmakuFlush)
+    // 补进场的弹幕一出现就按已飞时间摆到半路
+    ;(art.value as any).on('artplayerPluginDanmuku:visible', placeCatchUp)
     // 构造时的队列已经按当前档位过滤过，先对齐一次基准，避免首次倍速变更白重装一遍
     danmakuAppliedSpan = danmakuOnScreenSeconds()
 
