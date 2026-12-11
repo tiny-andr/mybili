@@ -215,18 +215,54 @@
                     </div>
                 </div>
 
-                <VirtualGroupedList
-                    class="scroller-container md:px-4 md:-mx-4 md:py-2 py-4 px-2"
-                    :items="dataList"
-                    :columns="progressColumns"
-                    :keeps="100"
-                    :size="340"
-                    :container-class="'scroller-container'"
-                >
-                    <template #item="{ record, index }">
-                        <ProgressVideoRow :source="record" :image-class="progressImageClass" :key="index" />
-                    </template>
-                </VirtualGroupedList>
+                <!-- 分页控制 -->
+                <div ref="listTopRef" class="flex flex-wrap items-center justify-between gap-3 my-4 text-sm">
+                    <div class="flex items-center gap-2">
+                        <button @click="goToPage(currentPage - 1)" :disabled="currentPage <= 1"
+                            class="px-3 py-1.5 rounded-lg border border-gray-300 bg-white text-gray-700 transition-colors hover:border-blue-500 hover:text-blue-600 disabled:opacity-40 disabled:cursor-not-allowed dark:bg-gray-800 dark:border-gray-600 dark:text-gray-200">
+                            {{ t('progress.prevPage') }}
+                        </button>
+                        <div class="hidden sm:flex items-center gap-1">
+                            <template v-for="(item, index) in pageNumbers" :key="index">
+                                <span v-if="item === '...'" class="px-1 text-gray-400">…</span>
+                                <button v-else @click="goToPage(item)"
+                                    class="min-w-[2.25rem] px-2 py-1.5 rounded-lg border transition-colors"
+                                    :class="item === currentPage
+                                        ? 'bg-blue-600 border-blue-600 text-white'
+                                        : 'bg-white border-gray-300 text-gray-700 hover:border-blue-500 hover:text-blue-600 dark:bg-gray-800 dark:border-gray-600 dark:text-gray-200'">
+                                    {{ item }}
+                                </button>
+                            </template>
+                        </div>
+                        <span class="sm:hidden text-gray-600 dark:text-gray-300">{{ currentPage }} / {{ totalPages }}</span>
+                        <button @click="goToPage(currentPage + 1)" :disabled="currentPage >= totalPages"
+                            class="px-3 py-1.5 rounded-lg border border-gray-300 bg-white text-gray-700 transition-colors hover:border-blue-500 hover:text-blue-600 disabled:opacity-40 disabled:cursor-not-allowed dark:bg-gray-800 dark:border-gray-600 dark:text-gray-200">
+                            {{ t('progress.nextPage') }}
+                        </button>
+                    </div>
+
+                    <div class="flex items-center gap-2 text-gray-600 dark:text-gray-300">
+                        <span>{{ t('progress.jumpTo') }}</span>
+                        <input v-model="jumpInput" @keyup.enter="submitJump" type="text" inputmode="numeric"
+                            class="w-14 px-2 py-1.5 text-center rounded-lg border border-gray-300 bg-white text-gray-700 dark:bg-gray-800 dark:border-gray-600 dark:text-gray-200" />
+                        <span>{{ t('progress.jumpPage') }}</span>
+                        <button @click="submitJump"
+                            class="px-2 py-1.5 rounded-lg border border-gray-300 bg-white text-gray-700 transition-colors hover:border-blue-500 hover:text-blue-600 dark:bg-gray-800 dark:border-gray-600 dark:text-gray-200">
+                            {{ t('progress.jumpButton') }}
+                        </button>
+                        <span class="ml-2">{{ t('progress.perPage') }}</span>
+                        <select v-model.number="pageSize"
+                            class="px-2 py-1.5 rounded-lg border border-gray-300 bg-white text-gray-700 dark:bg-gray-800 dark:border-gray-600 dark:text-gray-200">
+                            <option v-for="size in pageSizeOptions" :key="size" :value="size">{{ size }}</option>
+                        </select>
+                        <span>{{ t('progress.perPageUnit') }} · {{ t('progress.totalCount', { count: dataList.length }) }}</span>
+                    </div>
+                </div>
+
+                <div class="md:px-4 md:-mx-4 md:py-2 py-4 px-2">
+                    <ProgressVideoRow v-for="row in pagedRows" :key="row.id" :source="row"
+                        :image-class="progressImageClass" />
+                </div>
             </div>
 
         </div>
@@ -239,7 +275,6 @@ import { useI18n } from 'vue-i18n';
 import type { ProgressVideo } from '../api/fav';
 import ProgressVideoRow from '../components/ProgressVideoRow.vue';
 import SearchBar from '../components/SearchBar.vue';
-import VirtualGroupedList from '../components/VirtualGroupedList.vue';
 import { PROGRESS_IMAGE_CLASS } from '../constants/videoImageClasses';
 
 const { t } = useI18n();
@@ -250,7 +285,12 @@ const router = useRouter();
 const videoList = ref<ProgressVideo[]>([])
 const progress = ref(0)
 const showCachedOnly = ref(false)
+const pageSizeOptions = [40, 80, 120]
+const pageSize = ref(40)
+const currentPage = ref(1)
+const jumpInput = ref('')
 const isScrolled = ref(false) // 是否已滚动
+const listTopRef = ref<HTMLElement | null>(null) // 分页栏元素，切页后滚回这里
 const filterRef = ref<HTMLElement>() // 筛选器元素的引用
 const isRestoringScroll = ref(false) // 是否正在恢复滚动位置
 const showMiniFilter = computed(() => !isRestoringScroll.value && isScrolled.value)
@@ -353,32 +393,96 @@ const dataList = computed(() => {
     return list
 })
 
-const getScrollContainer = (): HTMLElement | null => {
-    return document.querySelector('.scroller-container') as HTMLElement | null
+// 分页：每页条数与页码
+const totalPages = computed(() => Math.max(1, Math.ceil(dataList.value.length / pageSize.value)))
+
+const pagedList = computed(() => {
+    const start = (currentPage.value - 1) * pageSize.value
+    return dataList.value.slice(start, start + pageSize.value)
+})
+
+// 每行 progressColumns 个，直接铺开渲染（分页后没必要再虚拟滚动）
+const pagedRows = computed(() => {
+    const rows: { id: string, videos: ProgressVideo[] }[] = []
+    const items = pagedList.value
+    for (let i = 0; i < items.length; i += progressColumns) {
+        rows.push({ id: `row-${i}`, videos: items.slice(i, i + progressColumns) })
+    }
+    return rows
+})
+
+// 页码按钮：总页数较少时全展开，较多时首尾 + 当前页前后各一页
+const pageNumbers = computed<(number | string)[]>(() => {
+    const total = totalPages.value
+    if (total <= 7) {
+        return Array.from({ length: total }, (_, i) => i + 1)
+    }
+    const current = currentPage.value
+    const pages: (number | string)[] = [1]
+    const start = Math.max(2, current - 1)
+    const end = Math.min(total - 1, current + 1)
+    if (start > 2) pages.push('...')
+    for (let i = start; i <= end; i++) pages.push(i)
+    if (end < total - 1) pages.push('...')
+    pages.push(total)
+    return pages
+})
+
+// 切页后回到分页栏位置，并按页面滚动记录当前位置
+const scrollToTop = () => {
+    const anchor = listTopRef.value
+    const top = anchor ? window.scrollY + anchor.getBoundingClientRect().top - 8 : 0
+    window.scrollTo({ top: Math.max(0, top) })
+    currentScrollMemoryKey.value = buildScrollMemoryKey()
+    scrollMemory.value[currentScrollMemoryKey.value] = window.scrollY
 }
+
+const goToPage = (page: number | string) => {
+    const target = Math.min(Math.max(1, Number(page) || 1), totalPages.value)
+    if (target === currentPage.value) return
+    currentPage.value = target
+    nextTick(scrollToTop)
+}
+
+const submitJump = () => {
+    const page = parseInt(jumpInput.value, 10)
+    jumpInput.value = ''
+    if (Number.isNaN(page)) return
+    goToPage(page)
+}
+
+watch(pageSize, () => {
+    currentPage.value = 1
+    nextTick(scrollToTop)
+})
+
+watch(totalPages, () => {
+    if (currentPage.value > totalPages.value) {
+        currentPage.value = totalPages.value
+        nextTick(scrollToTop)
+    }
+})
+
+watch([searchQuery, showCachedOnly, () => filter.value.class], () => {
+    currentPage.value = 1
+    nextTick(() => restoreScrollPositionByCurrentState())
+})
 
 const buildScrollMemoryKey = (): string => {
     const filterKey = filter.value.class ?? 'all'
     const cachedKey = showCachedOnly.value ? 'cached=1' : 'cached=0'
-    return `${filterKey}|${cachedKey}`
+    return `${filterKey}|${cachedKey}|page=${currentPage.value}`
 }
 
 const saveCurrentScrollPosition = () => {
-    const container = getScrollContainer()
-    if (!container) return
     const key = currentScrollMemoryKey.value || buildScrollMemoryKey()
-    scrollMemory.value[key] = container.scrollTop
+    scrollMemory.value[key] = window.scrollY
 }
 
 const restoreScrollPositionByCurrentState = () => {
-    const container = getScrollContainer()
-    if (!container) return
-
     const key = buildScrollMemoryKey()
     currentScrollMemoryKey.value = key
-    const savedTop = scrollMemory.value[key] ?? 0
-    const maxTop = Math.max(0, container.scrollHeight - container.clientHeight)
-    container.scrollTop = Math.min(savedTop, maxTop)
+    window.scrollTo({ top: scrollMemory.value[key] ?? 0 })
 }
 
 // 监听路由变化，更新过滤器状态
@@ -605,8 +709,16 @@ const scrollToSearchResult = () => {
     const videoIndex = dataList.value.findIndex(v => v.id === targetVideo.id)
     if (videoIndex === -1) return
 
-    // 计算目标视频所在的行（每行4个视频）
-    const targetRow = Math.floor(videoIndex / 4)
+    // 命中项可能不在当前页，先切到它所在的页
+    const targetPage = Math.floor(videoIndex / pageSize.value) + 1
+    if (targetPage !== currentPage.value) {
+        currentPage.value = targetPage
+        nextTick(() => restoreScrollPositionByCurrentState())
+    }
+
+    // 计算目标视频所在的行（每行4个视频，按当前页内的相对位置）
+    const pageIndex = videoIndex - (currentPage.value - 1) * pageSize.value
+    const targetRow = Math.floor(pageIndex / 4)
 
     // 使用 nextTick 确保 DOM 已更新，并等待虚拟列表渲染
     nextTick(() => {
@@ -626,30 +738,24 @@ const scrollToSearchResult = () => {
                     element.classList.remove('search-highlight')
                 }, 2000)
             } else {
-                // 如果元素还没渲染，尝试滚动到对应的行
-                const scroller = document.querySelector('.scroller-container') as HTMLElement
-                if (scroller) {
-                    const rowHeight = 340 // 估算的行高
-                    scroller.scrollTo({
-                        top: targetRow * rowHeight,
-                        behavior: 'smooth'
-                    })
-                    // 延迟后再尝试定位具体元素
-                    setTimeout(() => {
-                        const elements = document.querySelectorAll(`[data-video-id="${targetVideo.id}"]`)
-                        console.log(elements)
-                        if (elements.length > 0) {
-                            (elements[0] as HTMLElement).scrollIntoView({
-                                behavior: 'smooth',
-                                block: 'center'
-                            })
-                            elements[0].classList.add('search-highlight')
-                            setTimeout(() => {
-                                elements[0].classList.remove('search-highlight')
-                            }, 2000)
-                        }
-                    }, 300)
-                }
+                // 元素还没渲染出来时，先按行高估个位置，下一拍再精确对齐
+                const rowHeight = 340
+                const listTop = window.scrollY + (listTopRef.value?.getBoundingClientRect().top ?? 0)
+                window.scrollTo({ top: Math.max(0, listTop + targetRow * rowHeight), behavior: 'smooth' })
+                // 延迟后再尝试定位具体元素
+                setTimeout(() => {
+                    const elements = document.querySelectorAll(`[data-video-id="${targetVideo.id}"]`)
+                    if (elements.length > 0) {
+                        (elements[0] as HTMLElement).scrollIntoView({
+                            behavior: 'smooth',
+                            block: 'center'
+                        })
+                        elements[0].classList.add('search-highlight')
+                        setTimeout(() => {
+                            elements[0].classList.remove('search-highlight')
+                        }, 2000)
+                    }
+                }, 300)
             }
         }, 100)
     })
@@ -680,22 +786,6 @@ watch(showDesktopSearch, (show) => {
 </script>
 
 <style scoped>
-.scroller-container {
-    height: calc(100vh - 200px);
-    /* 视口高度减去顶部内容的高度 */
-    min-height: 500px;
-    /* 最小高度保证可用性 */
-    overflow-y: auto;
-}
-
-/* 移动端调整 */
-@media (max-width: 768px) {
-    .scroller-container {
-        height: calc(100vh);
-        min-height: 400px;
-    }
-}
-
 @keyframes searchHighlight {
     0% {
         background-color: rgba(59, 130, 246, 0.3);

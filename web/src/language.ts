@@ -153,7 +153,16 @@ const messages = {
             searchButtonTitlePC: '搜索视频 (Ctrl+F)',
             searchResultsFound: '找到 {count} 个结果',
             searchNoResults: '未找到匹配的视频',
-            searchNavigateHint: '按 Enter 或 F3 跳转到下一个结果'
+            searchNavigateHint: '按 Enter 或 F3 跳转到下一个结果',
+            // 分页相关
+            prevPage: '上一页',
+            nextPage: '下一页',
+            jumpTo: '跳至',
+            jumpPage: '页',
+            jumpButton: '跳转',
+            perPage: '每页',
+            perPageUnit: '条',
+            totalCount: '共 {count} 条'
         },
 
         queue: {
@@ -684,7 +693,16 @@ const messages = {
             searchButtonTitlePC: 'Search videos (Ctrl+F)',
             searchResultsFound: 'Found {count} results',
             searchNoResults: 'No matching videos found',
-            searchNavigateHint: 'Press Enter or F3 to jump to next result'
+            searchNavigateHint: 'Press Enter or F3 to jump to next result',
+            // 分页相关
+            prevPage: 'Previous',
+            nextPage: 'Next',
+            jumpTo: 'Go to',
+            jumpPage: '',
+            jumpButton: 'Go',
+            perPage: 'Per page',
+            perPageUnit: '',
+            totalCount: '{count} in total'
         },
 
         queue: {
