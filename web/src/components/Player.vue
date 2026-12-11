@@ -21,10 +21,14 @@ const DENSITY_DEFAULT = 3
 const DEDUPE_KEY = 'mybili_dedupe_enabled'
 const DEDUPE_DEFAULT = true
 
+// 单集循环：播完自动从头再来，默认关
+const LOOP_KEY = 'mybili_player_loop'
+
 const art = shallowRef<Artplayer | null>(null)
 const $container = ref<HTMLDivElement | null>(null)
 const densityLimit = ref(DENSITY_DEFAULT)
 const dedupeEnabled = ref(DEDUPE_DEFAULT)
+const loopEnabled = ref(false)
 // 未过滤的全量弹幕，改密度/去重时在它上面重新过滤，不用重新请求接口
 let fullDanmaku: any[] = []
 
@@ -117,6 +121,20 @@ const saveDedupe = () => {
         localStorage.setItem(DEDUPE_KEY, dedupeEnabled.value ? '1' : '0')
     } catch (error) {
         console.error('保存弹幕去重开关失败:', error)
+    }
+}
+
+/** 读取「单集循环」开关，没存过按关闭走 */
+const loadLoop = () => {
+    loopEnabled.value = localStorage.getItem(LOOP_KEY) === '1'
+}
+
+/** 保存「单集循环」开关 */
+const saveLoop = () => {
+    try {
+        localStorage.setItem(LOOP_KEY, loopEnabled.value ? '1' : '0')
+    } catch (error) {
+        console.error('保存单集循环开关失败:', error)
     }
 }
 
@@ -325,6 +343,7 @@ onMounted(async () => {
 
     loadDensityLimit()
     loadDedupe()
+    loadLoop()
     fullDanmaku = sortByTime(props.danmaku || [])
 
     // 默认配置（speed 单位是「一条弹幕横穿屏幕的秒数」，越大越慢；档位只有 20/15/10/5/2）
@@ -370,6 +389,7 @@ onMounted(async () => {
         volume: volume,
         flip: true,
         playbackRate: true,
+        loop: loopEnabled.value,
         theme: "#e749a0",
         miniProgressBar: true,
 
@@ -427,6 +447,22 @@ onMounted(async () => {
             // 同密度一样，重新装载会重置队列，当前屏上的弹幕消失重来
             applyDanmaku(fullDanmaku)
             return dedupeEnabled.value ? '开' : '关'
+        },
+    })
+
+    art.value.setting.add({
+        html: '单集循环',
+        tooltip: loopEnabled.value ? '开' : '关',
+        selector: [
+            { html: '开', value: 1, default: loopEnabled.value },
+            { html: '关', value: 0, default: !loopEnabled.value },
+        ],
+        onSelect: (item: any) => {
+            loopEnabled.value = Number(item.value) === 1
+            // 循环由 Artplayer 自己在 ended 时 seek(0) + play，读写 option.loop 即可
+            art.value!.option.loop = loopEnabled.value
+            saveLoop()
+            return loopEnabled.value ? '开' : '关'
         },
     })
 
